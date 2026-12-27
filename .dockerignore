@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+attachments.py
+data
+documents
+watch_folder
+logs
+uploads
+**/__pycache__
+tests
+static/screenshots

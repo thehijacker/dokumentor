@@ -1,11 +1,12 @@
 import os
 import re
 from typing import Optional, Tuple, List, Dict, Any
-from PIL import Image
+from PIL import Image, ImageOps
 import pytesseract
 from pdf2image import convert_from_path
 import PyPDF2
 import pdfplumber
+from pdfminer.pdfdocument import PDFPasswordIncorrect
 from backend.config import config
 
 # DOCX/DOC support (optional packages)
@@ -20,6 +21,9 @@ import shutil
 
 class OCRProcessor:
     """Handle OCR processing for images and PDFs"""
+    
+    # Filename suffix -> Tesseract language; other suffixes are part of the name
+    LANGUAGE_CODES = {'en': 'eng', 'eng': 'eng', 'sl': 'slv', 'slv': 'slv'}
     
     def __init__(self, user_passwords: Optional[List[str]] = None):
         # OCR engine: only Tesseract is supported
@@ -50,7 +54,7 @@ class OCRProcessor:
         # support pdf, images and DOCX (legacy .doc removed)
         pattern = r'_([a-z]{2,3})\.(pdf|png|jpg|jpeg|docx)$'
         match = re.search(pattern, filename.lower())
-        return match.group(1) if match else None
+        return self.LANGUAGE_CODES.get(match.group(1)) if match else None
 
     def process_docx(self, docx_path: str, language: Optional[str] = None) -> Tuple[str, float, str]:
         """
@@ -89,7 +93,8 @@ class OCRProcessor:
         # Use Tesseract for image OCR
         print("OCR: Using Tesseract")
         try:
-            image = Image.open(image_path)
+            # Phones store rotation in EXIF instead of rotating the pixels
+            image = ImageOps.exif_transpose(Image.open(image_path))
             
             # Perform OCR with detailed data for confidence
             ocr_data = pytesseract.image_to_data(
@@ -107,7 +112,7 @@ class OCRProcessor:
             )
             
             # Calculate average confidence
-            confidences = [int(conf) for conf in ocr_data['conf'] if conf != '-1']
+            confidences = [float(conf) for conf in ocr_data['conf'] if float(conf) >= 0]
             avg_confidence = sum(confidences) / len(confidences) if confidences else 0
             
             return text.strip(), avg_confidence, language
@@ -143,12 +148,12 @@ class OCRProcessor:
         
         # Try with pdfplumber first (better formatting)
         try:
-            with pdfplumber.open(pdf_path, password=passwords[0] if passwords else None) as pdf:
-                for page in pdf.pages:
-                    page_text = page.extract_text()
-                    if page_text:
-                        text += page_text + "\n"
-                return text
+            for password in [None] + passwords:
+                try:
+                    with pdfplumber.open(pdf_path, password=password) as pdf:
+                        return ''.join((page.extract_text() or '') + "\n" for page in pdf.pages)
+                except PDFPasswordIncorrect:
+                    continue
         except Exception:
             pass
         
@@ -212,7 +217,7 @@ class OCRProcessor:
                 all_text.append(page_text)
                 
                 # Calculate confidence for this page
-                confidences = [int(conf) for conf in ocr_data['conf'] if conf != '-1']
+                confidences = [float(conf) for conf in ocr_data['conf'] if float(conf) >= 0]
                 if confidences:
                     all_confidences.extend(confidences)
             
@@ -239,7 +244,7 @@ class OCRProcessor:
         
         if ext == '.pdf':
             return self.process_pdf(file_path, language)
-        elif ext in ['.png', '.jpg', '.jpeg', '.tiff', '.bmp']:
+        elif ext in ['.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp']:
             return self.process_image(file_path, language)
         elif ext == '.docx':
             return self.process_docx(file_path, language)

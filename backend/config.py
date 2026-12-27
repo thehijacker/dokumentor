@@ -71,6 +71,25 @@ class Config:
         if watch_enabled := os.getenv('WATCH_FOLDER_ENABLED'):
             self.config.setdefault('watch_folder', {})['enabled'] = watch_enabled.lower() == 'true'
 
+        # Imports and integrations
+        for name, section, key in (
+            ('IMPORT_USER_ID', 'import', 'user_id'),
+            ('EZBOOKKEEPING_URL', 'ezbookkeeping', 'url'),
+            ('EZBOOKKEEPING_TOKEN', 'ezbookkeeping', 'token'),
+            ('EZBOOKKEEPING_ACCOUNT', 'ezbookkeeping', 'account'),
+            ('EZBOOKKEEPING_CATEGORY', 'ezbookkeeping', 'category'),
+            ('EZBOOKKEEPING_TIMEZONE', 'ezbookkeeping', 'timezone'),
+            ('EZBOOKKEEPING_AUTO_LINK', 'ezbookkeeping', 'auto_link'),
+            ('IMAP_HOST', 'email', 'host'),
+            ('IMAP_PORT', 'email', 'port'),
+            ('IMAP_USERNAME', 'email', 'username'),
+            ('IMAP_PASSWORD', 'email', 'password'),
+            ('IMAP_FOLDER', 'email', 'folder'),
+            ('IMAP_SENDERS', 'email', 'senders'),
+        ):
+            if value := os.getenv(name):
+                self.config.setdefault(section, {})[key] = value
+        
         # Cookie security (controls SESSION_COOKIE_SECURE / REMEMBER_COOKIE_SECURE)
         if secure := os.getenv('APP_SECURE_COOKIES'):
             self.config.setdefault('app', {})['secure_cookies'] = secure.lower() == 'true' 

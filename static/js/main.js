@@ -79,6 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadStats();
     loadCategories();
     loadRecentDocuments();
+    loadDashboard();
     setupUploadArea();
     setupUploadCategorySelection();
     setupSortableColumns();
@@ -87,6 +88,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Restore last active tab
     const lastTab = localStorage.getItem('activeTab') || 'dashboard';
     showSection(lastTab);
+    uploadSharedFiles();
     
     // Start polling for new documents
     startDocumentPolling();
@@ -145,7 +147,7 @@ function setupUploadCategorySelection() {
             if (category && category.subcategories) {
                 subcategorySelect.innerHTML = '<option value="">' + t('select_subcategory') + '</option>' + 
                     category.subcategories.map(sub => 
-                        `<option value="${sub.id}">${sub.name}</option>`
+                        `<option value="${sub.id}">${esc(sub.name)}</option>`
                     ).join('');
             }
         } else {
@@ -158,7 +160,7 @@ function setupUploadCategorySelection() {
 function loadUploadCategories() {
     const categorySelect = document.getElementById('upload-category-select');
     categorySelect.innerHTML = '<option value="">' + t('select_category_first') + '</option>' +
-        categories.map(cat => `<option value="${cat.id}">${cat.name}</option>`).join('');
+        categories.map(cat => `<option value="${cat.id}">${esc(cat.name)}</option>`).join('');
 }
 
 // Setup sortable columns
@@ -341,6 +343,9 @@ function translateUI() {
     updateHeaderText('th-category-list', t('category'));
     updateHeaderText('th-subcategory-list', t('subcategory'));
     updateHeaderText('th-bill-value-list', t('bill_value'));
+    updateHeaderText('th-document-date-list', t('document_date'));
+    setupBillFilters();
+    translateDashboard();
     updateHeaderText('th-uploaded-list', t('uploaded'));
     updateHeaderText('th-confidence-list', t('confidence'));
     
@@ -410,6 +415,7 @@ function showSection(section) {
         section = 'dashboard';
         document.getElementById('dashboard-section').style.display = 'block';
         document.getElementById('nav-dashboard').classList.add('active');
+        if (dashboardData) loadDashboard();
     }
     
     storeActiveTab(section);
@@ -477,7 +483,7 @@ function updateSubcategoryFilter() {
 // Load recent documents
 async function loadRecentDocuments() {
     try {
-        const data = await API.get('/api/documents?per_page=5');
+        const data = await API.get('/api/documents?per_page=5&sort_by=uploaded&sort_order=desc');
         const tbody = document.getElementById('recent-docs-body');
         
         if (data.documents.length === 0) {
@@ -491,9 +497,9 @@ async function loadRecentDocuments() {
             <tr class="document-item" onclick="viewDocument(${doc.id})">
                 <td>
                     <i class="bi bi-file-earmark-${ft === 'pdf' ? 'pdf' : (ft === 'docx' ? 'word' : 'image')}"></i>
-                    ${doc.original_filename}
+                    ${esc(doc.original_filename)}
                 </td>
-                <td>${doc.category ? doc.category.name : '-'}</td>
+                <td>${doc.category ? esc(doc.category.name) : '-'}</td>
                 <td>${formatDate(doc.created_at)}</td>
                 <td>
                     <button class="btn btn-sm btn-primary" onclick="event.stopPropagation(); viewDocument(${doc.id})">
@@ -518,6 +524,10 @@ async function loadDocuments(page = 1) {
         if (search) url += `&search=${encodeURIComponent(search)}`;
         if (categoryId) url += `&category_id=${categoryId}`;
         if (subcategoryId) url += `&subcategory_id=${subcategoryId}`;
+        const year = document.getElementById('year-filter').value;
+        const status = document.getElementById('status-filter').value;
+        if (year) url += `&year=${year}`;
+        if (status) url += `&status=${status}`;
         url += `&sort_by=${currentSort.by}&sort_order=${currentSort.order}`;
         
         console.log('Loading documents with URL:', url);
@@ -525,7 +535,7 @@ async function loadDocuments(page = 1) {
         const tbody = document.getElementById('documents-body');
         
         if (data.documents.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="8" class="text-center">${t('no_documents')}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="9" class="text-center">${t('no_documents')}</td></tr>`;
             document.getElementById('pagination').innerHTML = '';
             return;
         }
@@ -533,8 +543,8 @@ async function loadDocuments(page = 1) {
         tbody.innerHTML = data.documents.map(doc => {
             const confidence = doc.ai_confidence || 0;
             const confidenceClass = confidence > 0.7 ? 'confidence-high' : confidence > 0.4 ? 'confidence-medium' : 'confidence-low';
-            const billValueDisplay = doc.bill_value ? `${doc.bill_value.toFixed(2)} €` : t('no_bill_value');
-            const notesIcon = doc.notes ? `<i class="bi bi-sticky-fill text-warning" title="${doc.notes}" data-bs-toggle="tooltip"></i>` : '-';
+            const billValueDisplay = doc.bill_value ? formatMoney(doc.bill_value) : t('no_bill_value');
+            const notesIcon = doc.notes ? `<i class="bi bi-sticky-fill text-warning" title="${esc(doc.notes)}" data-bs-toggle="tooltip"></i>` : '-';
             const ft = (doc.file_type || '').toLowerCase().trim();
             
             return `
@@ -543,30 +553,34 @@ async function loadDocuments(page = 1) {
                         <!-- Desktop view -->
                         <div class="d-none d-lg-block filename-cell">
                             <i class="bi bi-file-earmark-${ft === 'pdf' ? 'pdf' : (ft === 'docx' ? 'word' : 'image')}"></i>
-                            <span title="${doc.original_filename}">${doc.original_filename}</span>
+                            <span title="${esc(doc.original_filename)}">${esc(doc.original_filename)}</span>
                         </div>
                         <!-- Mobile card view -->
                         <div class="d-lg-none mobile-card">
                             <div class="d-flex align-items-center mb-1">
                                 <i class="bi bi-file-earmark-${ft === 'pdf' ? 'pdf' : (ft === 'docx' ? 'word' : 'image')} me-2"></i>
-                                <strong class="flex-grow-1" style="font-size: 0.9rem;">${doc.original_filename}</strong>
+                                <strong class="flex-grow-1" style="font-size: 0.9rem;">${esc(doc.original_filename)}</strong>
                             </div>
                             <div class="mobile-card-details">
                                 <div class="d-flex justify-content-between mb-1">
                                     <span class="text-muted">${t('category')}:</span>
-                                    <span>${doc.category ? doc.category.name : '-'}</span>
+                                    <span>${doc.category ? esc(doc.category.name) : '-'}</span>
                                 </div>
                                 <div class="d-flex justify-content-between mb-1">
                                     <span class="text-muted">${t('subcategory')}:</span>
-                                    <span>${doc.subcategory ? doc.subcategory.name : '-'}</span>
+                                    <span>${doc.subcategory ? esc(doc.subcategory.name) : '-'}</span>
                                 </div>
                                 <div class="d-flex justify-content-between mb-1">
                                     <span class="text-muted">${t('bill_value')}:</span>
-                                    <span><strong>${billValueDisplay}</strong></span>
+                                    <span>${paymentBadge(doc)} <strong>${billValueDisplay}</strong></span>
+                                </div>
+                                <div class="d-flex justify-content-between mb-1">
+                                    <span class="text-muted">${t('document_date')}:</span>
+                                    <span>${formatDay(doc.document_date)}</span>
                                 </div>
                                 ${doc.notes ? `<div class="d-flex justify-content-between mb-1">
                                     <span class="text-muted">${t('notes')}:</span>
-                                    <span class="text-truncate" style="max-width: 150px;" title="${doc.notes}">${doc.notes}</span>
+                                    <span class="text-truncate" style="max-width: 150px;" title="${esc(doc.notes)}">${esc(doc.notes)}</span>
                                 </div>` : ''}
                                 <div class="d-flex justify-content-between mb-1">
                                     <span class="text-muted">${t('uploaded')}:</span>
@@ -579,12 +593,13 @@ async function loadDocuments(page = 1) {
                             </div>
                         </div>
                     </td>
-                    <td class="d-none d-lg-table-cell">${doc.category ? doc.category.name : '-'}</td>
-                    <td class="d-none d-lg-table-cell">${doc.subcategory ? doc.subcategory.name : '-'}</td>
-                    <td class="d-none d-lg-table-cell">${billValueDisplay}</td>
-                    <td class="d-none d-lg-table-cell text-center">${notesIcon}</td>
-                    <td class="d-none d-lg-table-cell">${formatDate(doc.created_at)}</td>
-                    <td class="d-none d-lg-table-cell">
+                    <td class="d-none d-lg-table-cell">${doc.category ? esc(doc.category.name) : '-'}</td>
+                    <td class="d-none d-lg-table-cell">${doc.subcategory ? esc(doc.subcategory.name) : '-'}</td>
+                    <td class="d-none d-lg-table-cell text-nowrap">${formatDay(doc.document_date)}</td>
+                    <td class="d-none d-lg-table-cell text-nowrap">${billValueDisplay} ${doc.payment_status === 'paid' ? '' : paymentBadge(doc)}</td>
+                    <td class="d-none d-xxl-table-cell text-center">${notesIcon}</td>
+                    <td class="d-none d-xxl-table-cell text-nowrap">${formatDate(doc.created_at)}</td>
+                    <td class="d-none d-xxl-table-cell">
                         <span class="badge ${confidenceClass}">
                             ${Math.round(confidence * 100)}%
                         </span>
@@ -719,6 +734,40 @@ function setupUploadArea() {
     }
 }
 
+// Upload files that came from the phone's Share menu (stored by the service worker)
+async function uploadSharedFiles() {
+    if (!window.caches) return;
+    if (new URLSearchParams(location.search).has('share_failed')) {
+        history.replaceState(null, '', '/');
+        showToast(t('share_failed'), 'error');
+    }
+    const cache = await caches.open('dokumentor-shared-files');
+    const requests = await cache.keys();
+    if (!requests.length) return;
+    const types = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/tiff': '.tif', 'image/bmp': '.bmp',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx' };
+    const files = await Promise.all(requests.map(async request => {
+        const response = await cache.match(request);
+        const type = response.headers.get('Content-Type') || '';
+        let name = decodeURIComponent(response.headers.get('X-File-Name') || '') || 'document';
+        const content = await response.blob();
+        if (!/\.[a-z]{3,4}$/i.test(name)) {
+            // Some apps send neither an extension nor a type
+            name += types[type] || (await content.slice(0, 5).text() === '%PDF-' ? '.pdf' : '');
+        }
+        return new File([content], name, { type });
+    }));
+    showToast(t('share_received'), 'info');
+    try {
+        await uploadMultipleFiles(files);
+    } catch (error) {
+        console.error('Shared upload failed:', error);  // uploadFile has already shown the reason
+    } finally {
+        uploadingInProgress = false;
+        await Promise.all(requests.map(request => cache.delete(request)));
+    }
+}
+
 // Upload multiple files
 async function uploadMultipleFiles(files) {
     // Get auto-categorize settings
@@ -766,7 +815,7 @@ async function uploadMultipleFiles(files) {
         showToast(`${completed} ${t('files_uploaded')}`, 'success');
         
         // Update document count immediately to prevent false notifications
-        const response = await API.get('/api/documents?limit=1');
+        const response = await API.get('/api/documents?per_page=1');
         lastDocumentCount = response.total || 0;
         
         uploadingInProgress = false;
@@ -864,7 +913,7 @@ function showProgressToast(message) {
     const toastHtml = `
         <div class="toast align-items-center text-white bg-info border-0" role="alert" id="${id}" data-bs-autohide="false">
             <div class="d-flex">
-                <div class="toast-body">${message}</div>
+                <div class="toast-body">${esc(message)}</div>
             </div>
         </div>
     `;
@@ -904,14 +953,14 @@ let uploadingInProgress = false;
 
 function startDocumentPolling() {
     // Get initial count
-    API.get('/api/documents?limit=1').then(response => {
+    API.get('/api/documents?per_page=1').then(response => {
         lastDocumentCount = response.total || 0;
     }).catch(err => console.error('Initial count failed:', err));
     
     // Poll every 5 seconds
     pollingInterval = setInterval(async () => {
         try {
-            const response = await API.get('/api/documents?limit=1');
+            const response = await API.get('/api/documents?per_page=1');
             const currentCount = response.total || 0;
             
             // Only show notification if not currently uploading and count increased
@@ -995,7 +1044,7 @@ async function viewDocument(id) {
             const cat = categories.find(c => c.id === selectedCategoryId);
             if (cat && cat.subcategories && cat.subcategories.length > 0) {
                 subcategoriesOptions += cat.subcategories.map(sub => 
-                    `<option value="${sub.id}" ${doc.subcategory && doc.subcategory.id === sub.id ? 'selected' : ''}>${sub.name}</option>`
+                    `<option value="${sub.id}" ${doc.subcategory && doc.subcategory.id === sub.id ? 'selected' : ''}>${esc(sub.name)}</option>`
                 ).join('');
             }
         }
@@ -1017,7 +1066,7 @@ async function viewDocument(id) {
             <div class="row">
                 <div class="col-md-6 mb-3">
                     <label class="form-label">${t('original_name')}</label>
-                    <input type="text" class="form-control" id="edit-filename" value="${doc.original_filename}">
+                    <input type="text" class="form-control" id="edit-filename" value="${esc(doc.original_filename)}">
                 </div>
                 <div class="col-md-3 mb-3">
                     <label class="form-label">${t('file_type')}</label>
@@ -1034,7 +1083,7 @@ async function viewDocument(id) {
                     <label class="form-label">${t('category')}</label>
                     <select class="form-select" id="edit-category">
                         ${categories.map(cat => 
-                            `<option value="${cat.id}" ${selectedCategoryId === cat.id ? 'selected' : ''}>${cat.name}</option>`
+                            `<option value="${cat.id}" ${selectedCategoryId === cat.id ? 'selected' : ''}>${esc(cat.name)}</option>`
                         ).join('')}
                     </select>
                 </div>
@@ -1054,7 +1103,7 @@ async function viewDocument(id) {
                 <div class="col-md-6 mb-2">
                     <label class="form-label">${t('amounts')} <small class="text-muted">(${t('extracted_data')})</small></label>
                     <div class="input-group">
-                        <input type="text" class="form-control" value="${extractedAmount || '-'}" disabled>
+                        <input type="text" class="form-control" value="${esc(extractedAmount || '-')}" disabled>
                         <span class="input-group-text">€</span>
                     </div>
                 </div>
@@ -1067,14 +1116,34 @@ async function viewDocument(id) {
                 </div>
             </div>
             
+            <div class="row">
+                <div class="col-md-4 mb-2">
+                    <label class="form-label" for="edit-document-date">${t('document_date')}</label>
+                    <input type="date" class="form-control" id="edit-document-date" value="${doc.document_date || ''}">
+                </div>
+                <div class="col-md-4 mb-2">
+                    <label class="form-label" for="edit-due-date">${t('due_date')}</label>
+                    <input type="date" class="form-control" id="edit-due-date" value="${doc.due_date || ''}">
+                </div>
+                <div class="col-md-4 mb-2">
+                    <label class="form-label" for="edit-paid-at">${t('paid_on')} ${paymentBadge(doc)}</label>
+                    <div class="input-group">
+                        <input type="date" class="form-control" id="edit-paid-at" value="${doc.paid_at || ''}">
+                        <button class="btn btn-outline-success" type="button" title="${t('mark_paid')}" aria-label="${t('mark_paid')}"
+                                onclick="document.getElementById('edit-paid-at').value = todayIso()"><i class="bi bi-check-lg"></i></button>
+                    </div>
+                </div>
+            </div>
+            <div id="bookkeeping-area" class="mb-2"></div>
+            
             <div class="mb-2">
                 <label class="form-label">${t('notes')}</label>
-                <textarea class="form-control" id="edit-notes" rows="2">${doc.notes || ''}</textarea>
+                <textarea class="form-control" id="edit-notes" rows="2">${esc(doc.notes)}</textarea>
             </div>
             
             <div class="mb-2">
                 <label class="form-label">${t('ocr_text')}</label>
-                <div class="ocr-text" style="max-height: 200px;">${doc.ocr_text || 'N/A'}</div>
+                <div class="ocr-text" style="max-height: 200px;">${esc(doc.ocr_text || 'N/A')}</div>
             </div>
             
             <div class="mb-3">
@@ -1095,7 +1164,7 @@ async function viewDocument(id) {
                 <button class="btn btn-info" onclick="previewDocumentInline(${id}, '${doc.file_type}')">
                     <i class="bi bi-eye"></i> ${t('preview')}
                 </button>
-                <button class="btn btn-success" onclick="downloadDocument(${id}, '${doc.original_filename}')">
+                <button class="btn btn-success" onclick="downloadDocument(${id})">
                     <i class="bi bi-download"></i> ${t('download')}
                 </button>
                 <button class="btn btn-danger ms-auto" onclick="deleteDocument(${id}); bootstrap.Modal.getInstance(document.getElementById('documentModal')).hide();">
@@ -1113,16 +1182,18 @@ async function viewDocument(id) {
             subcategorySelect.innerHTML = '<option value="">-</option>';
             if (cat && cat.subcategories) {
                 subcategorySelect.innerHTML += cat.subcategories.map(sub => 
-                    `<option value="${sub.id}">${sub.name}</option>`
+                    `<option value="${sub.id}">${esc(sub.name)}</option>`
                 ).join('');
             }
         });
+        
+        renderBookkeeping(doc);
         
         // Store original extension so edits don't accidentally remove it
         const origExt = doc.original_filename && doc.original_filename.includes('.') ? doc.original_filename.split('.').pop() : '';
         document.getElementById('documentModal').dataset.origExt = origExt;
         // Show modal
-        new bootstrap.Modal(document.getElementById('documentModal')).show();
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('documentModal')).show();
     } catch (error) {
         showToast(t('error') + ': ' + error.message, 'error');
     }
@@ -1155,7 +1226,10 @@ async function saveDocumentChanges() {
             subcategory_id: subcategoryId || null,
             notes: notes,
             original_filename: filename,
-            bill_value: billValue
+            bill_value: billValue,
+            document_date: document.getElementById('edit-document-date').value || null,
+            due_date: document.getElementById('edit-due-date').value || null,
+            paid_at: document.getElementById('edit-paid-at').value || null
         });
         
         showToast(t('save_success'), 'success');
@@ -1164,6 +1238,7 @@ async function saveDocumentChanges() {
         // Reload documents
         loadDocuments(currentPage);
         loadRecentDocuments();
+        loadDashboard();
     } catch (error) {
         showToast(t('error') + ': ' + error.message, 'error');
     }
@@ -1584,7 +1659,7 @@ async function logout() {
 // Load categories management view
 async function loadCategoriesManagement() {
     try {
-        const categories = await API.get('/api/categories');
+        categories = await API.get('/api/categories');
         const container = document.getElementById('categories-list');
         
         // Get previously expanded category
@@ -1603,17 +1678,17 @@ async function loadCategoriesManagement() {
                     <button class="accordion-button ${isExpanded ? '' : 'collapsed'}" type="button" 
                             data-bs-toggle="collapse" data-bs-target="#collapse${cat.id}"
                             onclick="localStorage.setItem('expandedCategoryId', '${cat.id}')">
-                        ${cat.name} <span class="badge bg-primary ms-2">${cat.subcategories ? cat.subcategories.length : 0}</span>
+                        ${esc(cat.name)} <span class="badge bg-primary ms-2">${cat.subcategories ? cat.subcategories.length : 0}</span>
                     </button>
                 </h2>
                 <div id="collapse${cat.id}" class="accordion-collapse collapse ${isExpanded ? 'show' : ''}" 
                      data-bs-parent="#categories-list">
                     <div class="accordion-body">
                         <div class="d-flex justify-content-between align-items-center mb-3">
-                            <p class="mb-0 text-muted">${cat.description || `${t('no_description')}`}</p>
+                            <p class="mb-0 text-muted">${esc(cat.description || t('no_description'))}</p>
                             <div>
                                 <button class="btn btn-sm btn-outline-primary me-1" 
-                                        onclick="showEditCategoryModal(${cat.id}, '${cat.name.replace(/'/g, "\\'")}', '${(cat.description || '').replace(/'/g, "\\'")}')">
+                                        onclick="showEditCategoryModal(${cat.id})">
                                     <i class="bi bi-pencil"></i>
                                 </button>
                                 <button class="btn btn-sm btn-outline-danger" 
@@ -1627,10 +1702,10 @@ async function loadCategoriesManagement() {
                         <ul class="list-group mb-2">
                             ${(cat.subcategories || []).map(sub => `
                                 <li class="list-group-item d-flex justify-content-between align-items-center">
-                                    ${sub.name}
+                                    ${esc(sub.name)}
                                     <div>
                                         <button class="btn btn-sm btn-outline-primary me-1" 
-                                                onclick="showEditSubcategoryModal(${sub.id}, '${sub.name.replace(/'/g, "\\'")}', ${cat.id}, '${cat.name.replace(/'/g, "\\'")}')">
+                                                onclick="showEditSubcategoryModal(${sub.id}, ${cat.id})">
                                             <i class="bi bi-pencil"></i>
                                         </button>
                                         <button class="btn btn-sm btn-outline-danger" 
@@ -1641,7 +1716,7 @@ async function loadCategoriesManagement() {
                                 </li>
                             `).join('')}
                         </ul>
-                        <button class="btn btn-sm btn-success" onclick="showAddSubcategoryModal(${cat.id}, '${cat.name.replace(/'/g, "\\'")}')">
+                        <button class="btn btn-sm btn-success" onclick="showAddSubcategoryModal(${cat.id})">
                             <i class="bi bi-plus-circle"></i> ${t('add_subcategory')}
                         </button>
                     </div>
@@ -1659,15 +1734,18 @@ function showAddCategoryModal() {
     document.getElementById('category-id').value = '';
     document.getElementById('category-name-input').value = '';
     document.getElementById('category-desc-input').value = '';
+    document.getElementById('category-income-input').checked = false;
     document.getElementById('category-modal-title').textContent = t('add_category');
     new bootstrap.Modal(document.getElementById('categoryModal')).show();
 }
 
 // Show edit category modal
-function showEditCategoryModal(id, name, description) {
+function showEditCategoryModal(id) {
+    const { name, description, is_income } = categories.find(c => c.id === id);
     document.getElementById('category-id').value = id;
     document.getElementById('category-name-input').value = name;
-    document.getElementById('category-desc-input').value = description;
+    document.getElementById('category-desc-input').value = description || '';
+    document.getElementById('category-income-input').checked = is_income;
     document.getElementById('category-modal-title').textContent = t('edit_category');
     new bootstrap.Modal(document.getElementById('categoryModal')).show();
 }
@@ -1677,6 +1755,7 @@ async function saveCategory() {
     const id = document.getElementById('category-id').value;
     const name = document.getElementById('category-name-input').value.trim();
     const description = document.getElementById('category-desc-input').value.trim();
+    const is_income = document.getElementById('category-income-input').checked;
     
     if (!name) {
         alert('Please enter a category name');
@@ -1688,13 +1767,13 @@ async function saveCategory() {
         
         if (id) {
             // Update
-            await API.put(`/api/categories/${id}`, { name, description });
+            await API.put(`/api/categories/${id}`, { name, description, is_income });
             showToast(t('category_updated'), 'success');
             // Keep the same category expanded
             localStorage.setItem('expandedCategoryId', id);
         } else {
             // Create
-            const response = await API.post('/api/categories', { name, description });
+            const response = await API.post('/api/categories', { name, description, is_income });
             showToast(t('category_added'), 'success');
             // Expand the newly created category
             newCategoryId = response.id;
@@ -1726,7 +1805,8 @@ async function deleteCategory(id) {
 }
 
 // Show add subcategory modal
-function showAddSubcategoryModal(categoryId, categoryName) {
+function showAddSubcategoryModal(categoryId) {
+    const categoryName = categories.find(c => c.id === categoryId).name;
     document.getElementById('subcategory-id').value = '';
     document.getElementById('subcategory-category-id').value = categoryId;
     document.getElementById('parent-category-name').value = categoryName;
@@ -1736,7 +1816,10 @@ function showAddSubcategoryModal(categoryId, categoryName) {
 }
 
 // Show edit subcategory modal
-function showEditSubcategoryModal(id, name, categoryId, categoryName) {
+function showEditSubcategoryModal(id, categoryId) {
+    const category = categories.find(c => c.id === categoryId);
+    const categoryName = category.name;
+    const name = category.subcategories.find(s => s.id === id).name;
     document.getElementById('subcategory-id').value = id;
     document.getElementById('subcategory-category-id').value = categoryId;
     document.getElementById('parent-category-name').value = categoryName;
@@ -1821,7 +1904,7 @@ function renderPasswords() {
         const div = document.createElement('div');
         div.className = 'input-group mb-2';
         div.innerHTML = `
-            <input type="password" class="form-control" id="password-${index}" value="${password}" onchange="updatePassword(${index}, this.value)" placeholder="${t('password_placeholder')}">
+            <input type="password" class="form-control" id="password-${index}" value="${esc(password)}" onchange="updatePassword(${index}, this.value)" placeholder="${t('password_placeholder')}">
             <button class="btn btn-outline-secondary" type="button" onclick="togglePasswordVisibility(${index})" title="Show/Hide">
                 <i class="bi bi-eye" id="eye-icon-${index}"></i>
             </button>

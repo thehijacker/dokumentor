@@ -269,48 +269,13 @@ Then run the app (or reinitialize DB) and the categories will be created when `i
 
 ### AI Learning
 
-**How the AI Learning Works:**
+The app learns from the categories you confirm:
 
-The system uses a **hybrid approach** that evolves as you use it:
+1. Upload a document and open it.
+2. Correct the category if needed and click **Save Changes**. Saving also confirms a correct guess.
+3. The model (TF-IDF with logistic regression, one per user) retrains in the background every 5 saves.
 
-**Phase 1: Initial Keyword Matching (0-90% confidence)**
-- When you first start, the AI uses simple keyword patterns
-- Looks for terms like "electricity", "doctor", "fuel", etc.
-- Provides low confidence (usually 30-60%)
-- This is why your first uploads show 0% - keywords might not match
-
-**Phase 2: Learning Mode (After corrections)**
-The AI learns when you:
-1. Upload a document
-2. **View** the document (click View button)
-3. **Change the category** to the correct one
-4. Click **"Save Changes"** (this triggers learning!)
-
-What happens:
-- Your correction is saved to the learning database
-- System records: document text + correct category
-- Every 10 corrections, the AI automatically retrains
-
-**Phase 3: Machine Learning Mode (After 10+ corrections)**
-- After 10 corrections per category, AI builds a statistical model
-- Uses TF-IDF (text analysis) + Naive Bayes classifier
-- Confidence scores become much more accurate (70-95%)
-- Learns document patterns specific to your workflow
-
-**Training Progress:**
-```bash
-# Check learning records in database
-sqlite3 data/documents.db "SELECT COUNT(*) FROM learning_records;"
-
-# View what the AI has learned
-sqlite3 data/documents.db "SELECT category_id, COUNT(*) FROM learning_records GROUP BY category_id;"
-```
-
-**Quick Training Tips:**
-- Upload 10-15 documents from each category
-- Manually correct ANY wrong categorizations
-- After ~30 total corrections, the AI becomes quite smart
-- The model file is saved in `./data/models/category_model.pkl`
+It predicts category and subcategory together and works from about three confirmed documents. Before that, it looks for your category names in the text. Models are stored in `./data/models/user_<id>_classifier.pkl`.
 
 **Manual Retrain Script**
 If you need to retrain models on demand, use the provided script `scripts/retrain_all_users.py`.
@@ -339,6 +304,37 @@ If documents show 0% confidence:
 2. Verify OCR extracted text (might be empty)
 3. Try documents with clear text/keywords
 4. Build up the learning database with corrections
+
+## 💶 Bills
+
+The app reads the total, document date and due date from each bill. The dashboard shows spending per month and category, unpaid bills, and monthly bills that have not arrived. Values you type yourself are never overwritten by reprocessing. Categories marked as income (such as payslips) are totalled separately and never count as spending; for payslips the amount paid out is read.
+
+After upgrading from 1.0, fill in dates and missing amounts for existing documents (bills past their due date are marked as paid):
+
+```bash
+docker compose exec dokumentor python -m backend.backfill          # preview
+docker compose exec dokumentor python -m backend.backfill --apply
+```
+
+### Sharing from an Android phone
+
+Open the site in Chrome over HTTPS and choose **Install app** (Add to Home screen). Dokumentor then appears in Android's Share menu for PDF, DOCX and image files.
+
+### ezBookkeeping (optional)
+
+Allow API tokens on the ezBookkeeping server (`enable_api_token = true` under `[security]`, or `EBK_SECURITY_ENABLE_API_TOKEN=true`), create one under User Settings > Security, and set `EZBOOKKEEPING_URL` and `EZBOOKKEEPING_TOKEN` in `.env`. A document's details then offer matching expenses; choosing one attaches the document and marks the bill as paid. ezBookkeeping only accepts images, so the first 5 pages are attached as pictures; DOCX files are linked without an attachment.
+
+The dashboard can also preview which expense every unlinked document belongs to: clear matches, ones to check, and ones without a match. The preview changes nothing.
+
+With `EZBOOKKEEPING_AUTO_LINK=true`, documents added from then on are attached by themselves once they have a clear match. This is checked hourly, starting an hour after upload; anything uncertain waits in the preview. A payslip is attached to the salary once the incomes of that day add up to exactly the amount paid out.
+
+Set `EZBOOKKEEPING_ACCOUNT` to the name of the account you pay from to be able to create new expenses as well. They get the expense subcategory with the same name as the document's subcategory or category, or else the one in `EZBOOKKEEPING_CATEGORY`.
+
+### Email import (optional)
+
+Set `IMAP_HOST`, `IMAP_USERNAME` and `IMAP_PASSWORD` in `.env`. Every 15 minutes, PDF and DOCX attachments of new messages in `IMAP_FOLDER` are imported. Mail from before the first run is skipped and the mailbox is never changed. Limit it to known addresses or domains with `IMAP_SENDERS`.
+
+The watch folder, email import and ezBookkeeping all belong to the user in `IMPORT_USER_ID` (default 1).
 
 ## 🤖 AI Providers
 

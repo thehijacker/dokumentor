@@ -62,6 +62,8 @@ const translations = {
         upload_error: "Upload failed",
         duplicate_file: "Duplicate file detected. This file was already uploaded",
         files_uploaded: "files uploaded successfully",
+        share_received: "Received a shared file, uploading...",
+        share_failed: "The shared file did not arrive. Please share it again.",
         new_documents_processed: "new document(s) processed from watch folder",
         camera_access_denied: "Camera access denied",
         auto_categorize: "Auto-categorize uploaded files",
@@ -156,7 +158,64 @@ const translations = {
         password_placeholder: "Enter PDF password",
         passwords_saved: "Passwords saved successfully",
         remove: "Remove",
-        no_passwords_configured: "No passwords configured"
+        no_passwords_configured: "No passwords configured",
+        
+        // Bills and dashboard
+        document_date: "Document date",
+        due_date: "Due date",
+        paid: "Paid",
+        paid_on: "Paid on",
+        mark_paid: "Mark as paid",
+        status_paid: "Paid",
+        status_open: "To pay",
+        status_overdue: "Overdue",
+        all_years: "All years",
+        all_statuses: "All documents",
+        only_unpaid: "Unpaid only",
+        bills_to_pay: "Bills to pay",
+        nothing_to_pay: "Nothing to pay",
+        missing_bills: "Not received yet",
+        nothing_missing: "All monthly bills have arrived",
+        expected_around: "expected around",
+        spending: "Spending",
+        spending_total: "Total",
+        same_period: "same period",
+        show_table: "Show table",
+        show_chart: "Show chart",
+        month: "Month",
+        no_spending: "No bills with an amount for this year",
+        other_categories: "Other",
+        bookkeeping_link: "Link to ezBookkeeping",
+        bookkeeping_linked: "Linked to ezBookkeeping",
+        bookkeeping_choose: "Choose the matching transaction:",
+        bookkeeping_none: "No transaction with this amount was found.",
+        bookkeeping_create: "Create new transaction",
+        bookkeeping_done: "Linked and document attached",
+        bookkeeping_no_attachment: "Linked, but the file could not be attached",
+        bookkeeping_confirm: "Create a new transaction in ezBookkeeping?",
+        income: "Income",
+        income_category: "Income (such as payslips): not counted as spending",
+        match_title: "Bills in ezBookkeeping",
+        match_show: "Show preview",
+        match_intro: "See which expense each bill belongs to. Nothing is changed.",
+        match_readonly: "This is a preview; nothing has been changed.",
+        match_linked: "Already linked",
+        match_no_amount: "Documents without an amount, left out",
+        match_clear: "Clear matches",
+        match_clear_help: "one expense fits by amount, date and category",
+        match_check: "To check",
+        match_check_help: "there is an expense with this amount, but it needs your decision",
+        match_none: "No match",
+        match_none_help: "no expense with this amount around the bill's dates",
+        match_bill: "Bill",
+        match_amount: "Amount",
+        match_expense: "Expense or income",
+        match_near: "Similar expense with a different amount:",
+        match_reason_unusual: "Not the usual kind of expense for this bill",
+        match_reason_far: "Paid long before or after the due date",
+        match_reason_several: "Several expenses fit",
+        match_reason_pictures: "The expense already has a picture",
+        match_reason_shared: "Another bill fits the same expense"
     },
     sl: {
         // App
@@ -220,6 +279,8 @@ const translations = {
         upload_error: "Nalaganje ni uspelo",
         duplicate_file: "Podvojena datoteka. Ta datoteka je že bila naložena",
         files_uploaded: "datotek uspešno naloženih",
+        share_received: "Prejeta deljena datoteka, nalagam ...",
+        share_failed: "Deljena datoteka ni prispela. Delite jo še enkrat.",
         new_documents_processed: "nov(ih) dokument(ov) obdelanih iz spremljane mape",
         camera_access_denied: "Dostop do kamere zavrnjen",
         auto_categorize: "Samodejno kategoriziraj naložene datoteke",
@@ -314,7 +375,64 @@ const translations = {
         password_placeholder: "Vnesite PDF geslo",
         passwords_saved: "Gesla uspešno shranjena",
         remove: "Odstrani",
-        no_passwords_configured: "Ni nastavljenih gesel"
+        no_passwords_configured: "Ni nastavljenih gesel",
+        
+        // Bills and dashboard
+        document_date: "Datum dokumenta",
+        due_date: "Rok plačila",
+        paid: "Plačano",
+        paid_on: "Plačano dne",
+        mark_paid: "Označi kot plačano",
+        status_paid: "Plačano",
+        status_open: "Za plačilo",
+        status_overdue: "Zapadlo",
+        all_years: "Vsa leta",
+        all_statuses: "Vsi dokumenti",
+        only_unpaid: "Samo neplačani",
+        bills_to_pay: "Računi za plačilo",
+        nothing_to_pay: "Ni neplačanih računov",
+        missing_bills: "Še niso prispeli",
+        nothing_missing: "Vsi mesečni računi so prispeli",
+        expected_around: "pričakovan okoli",
+        spending: "Stroški",
+        spending_total: "Skupaj",
+        same_period: "enako obdobje",
+        show_table: "Prikaži tabelo",
+        show_chart: "Prikaži graf",
+        month: "Mesec",
+        no_spending: "Za to leto ni računov z zneskom",
+        other_categories: "Drugo",
+        bookkeeping_link: "Poveži s ezBookkeeping",
+        bookkeeping_linked: "Povezano s ezBookkeeping",
+        bookkeeping_choose: "Izberite ustrezno transakcijo:",
+        bookkeeping_none: "Transakcije s tem zneskom ni bilo mogoče najti.",
+        bookkeeping_create: "Ustvari novo transakcijo",
+        bookkeeping_done: "Povezano, dokument je pripet",
+        bookkeeping_no_attachment: "Povezano, datoteke pa ni bilo mogoče pripeti",
+        bookkeeping_confirm: "Ustvarim novo transakcijo v ezBookkeeping?",
+        income: "Prihodki",
+        income_category: "Prihodki (npr. plače): ne štejejo med porabo",
+        match_title: "Računi v ezBookkeeping",
+        match_show: "Prikaži predogled",
+        match_intro: "Poglejte, kateremu odhodku pripada posamezen račun. Nič se ne spremeni.",
+        match_readonly: "To je samo predogled; nič ni bilo spremenjeno.",
+        match_linked: "Že povezani",
+        match_no_amount: "Izpuščeni dokumenti brez zneska",
+        match_clear: "Jasna ujemanja",
+        match_clear_help: "en odhodek ustreza po znesku, datumu in kategoriji",
+        match_check: "Za preveriti",
+        match_check_help: "odhodek s tem zneskom obstaja, vendar se morate odločiti vi",
+        match_none: "Brez ujemanja",
+        match_none_help: "v času računa ni odhodka s tem zneskom",
+        match_bill: "Račun",
+        match_amount: "Znesek",
+        match_expense: "Odhodek ali prihodek",
+        match_near: "Podoben odhodek z drugačnim zneskom:",
+        match_reason_unusual: "Neobičajna vrsta odhodka za ta račun",
+        match_reason_far: "Plačano dolgo pred rokom ali po njem",
+        match_reason_several: "Ustreza več odhodkov",
+        match_reason_pictures: "Odhodek že ima sliko",
+        match_reason_shared: "Istemu odhodku ustreza še en račun"
     }
 };
 
@@ -342,6 +460,26 @@ function t(key) {
     return translations[lang][key] || key;
 }
 
+// Escape text from documents, filenames and names before putting it in HTML
+function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function locale() {
+    return getCurrentLanguage() === 'sl' ? 'sl-SI' : 'en-GB';
+}
+
+function formatMoney(value, digits = 2) {
+    return new Intl.NumberFormat(locale(), { style: 'currency', currency: 'EUR',
+        minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+}
+
+// Local calendar day as YYYY-MM-DD (toISOString would use UTC)
+function todayIso() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 // Format date
 function formatDate(dateString) {
     const date = new Date(dateString);
@@ -362,7 +500,7 @@ function showToast(message, type = 'info') {
     const toastHtml = `
         <div class="toast align-items-center text-white bg-${type === 'error' ? 'danger' : type === 'success' ? 'success' : 'info'} border-0" role="alert">
             <div class="d-flex">
-                <div class="toast-body">${message}</div>
+                <div class="toast-body">${esc(message)}</div>
                 <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
             </div>
         </div>

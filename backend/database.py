@@ -1,6 +1,7 @@
 import os
-from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, Float, Text, ForeignKey
+import unicodedata
+from datetime import date, datetime
+from sqlalchemy import create_engine, event, inspect, text, Column, Date, Integer, String, DateTime, Boolean, Float, Text, ForeignKey
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -86,6 +87,7 @@ class Category(Base):
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     name = Column(String(100), nullable=False)
     description = Column(Text, nullable=True)
+    is_income = Column(Boolean, default=False)  # Payslips: amounts are money received, not spent
     created_at = Column(DateTime, default=datetime.utcnow)
     
     # Relationships
@@ -99,6 +101,7 @@ class Category(Base):
             'id': self.id,
             'name': self.name,
             'description': self.description,
+            'is_income': bool(self.is_income),
             'created_at': self.created_at.isoformat()
         }
         if include_subcategories:
@@ -167,6 +170,12 @@ class Document(Base):
     # Metadata
     extracted_data = Column(Text, nullable=True)  # JSON string
     bill_value = Column(Float, nullable=True)  # Extracted bill/invoice value
+    document_date = Column(Date, nullable=True, index=True)  # Date printed on the document
+    due_date = Column(Date, nullable=True)
+    paid_at = Column(Date, nullable=True)
+    manual_fields = Column(String(200), nullable=True)  # Comma-separated fields the user typed; never overwritten
+    source = Column(String(20), nullable=True)  # upload, watch, email
+    ezbookkeeping_id = Column(String(40), nullable=True)  # Linked ezBookkeeping transaction
     notes = Column(Text, nullable=True)
     tags = Column(String(500), nullable=True)  # Comma-separated
     
@@ -185,15 +194,40 @@ class Document(Base):
     subcategory = relationship('Subcategory', back_populates='documents')
     learning_records = relationship('LearningRecord', back_populates='document', cascade='all, delete-orphan')
     
-    def to_dict(self):
+    def is_manual(self, field: str) -> bool:
+        return field in (self.manual_fields or '').split(',')
+    
+    @property
+    def is_income(self) -> bool:
+        return bool(self.category and self.category.is_income)
+    
+    def link_expense(self, expense_id, paid_on):
+        """Remember the ezBookkeeping transaction; its date replaces an assumed paid date"""
+        self.ezbookkeeping_id = str(expense_id)
+        if not self.is_income and not (self.paid_at and self.is_manual('paid_at')):
+            self.paid_at = paid_on
+    
+    def mark_manual(self, field: str):
+        if not self.is_manual(field):
+            self.manual_fields = ','.join(filter(None, [self.manual_fields, field]))
+    
+    @property
+    def payment_status(self):
+        """paid, overdue, open, or None when there is nothing to pay"""
+        if self.paid_at:
+            return 'paid'
+        if not self.due_date or not self.bill_value:
+            return None
+        return 'overdue' if self.due_date < date.today() else 'open'
+    
+    def to_dict(self, include_text=True):
         """Convert to dictionary"""
-        return {
+        data = {
             'id': self.id,
             'filename': self.filename,
             'original_filename': self.original_filename,
             'file_type': self.file_type,
             'file_size': self.file_size,
-            'ocr_text': self.ocr_text,
             'ocr_language': self.ocr_language,
             'ocr_confidence': self.ocr_confidence,
             'category': self.category.to_dict(include_subcategories=False) if self.category else None,
@@ -202,6 +236,12 @@ class Document(Base):
             'manually_categorized': self.manually_categorized,
             'extracted_data': self.extracted_data,
             'bill_value': self.bill_value,
+            'document_date': self.document_date.isoformat() if self.document_date else None,
+            'due_date': self.due_date.isoformat() if self.due_date else None,
+            'paid_at': self.paid_at.isoformat() if self.paid_at else None,
+            'payment_status': self.payment_status,
+            'source': self.source,
+            'ezbookkeeping_id': self.ezbookkeeping_id,
             'notes': self.notes,
             'tags': self.tags.split(',') if self.tags else [],
             'created_at': self.created_at.isoformat(),
@@ -210,6 +250,9 @@ class Document(Base):
             'is_processed': self.is_processed,
             'processing_error': self.processing_error
         }
+        if include_text:
+            data['ocr_text'] = self.ocr_text
+        return data
 
 
 class LearningRecord(Base):
@@ -242,6 +285,39 @@ class LearningRecord(Base):
         }
 
 
+class AppState(Base):
+    """Small key/value store for background jobs"""
+    __tablename__ = 'app_state'
+    
+    key = Column(String(100), primary_key=True)
+    value = Column(Text, nullable=True)
+
+
+def fold(value):
+    """Lowercase without diacritics, so 'racun' and 'RAČUN' both match 'račun'"""
+    if value is None:
+        return None
+    decomposed = unicodedata.normalize('NFKD', str(value).lower())
+    return ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _add_missing_columns(engine):
+    """Upgrade databases created by older versions"""
+    for model in (Document, Category):
+        table = model.__table__
+        existing = {column['name'] for column in inspect(engine).get_columns(table.name)}
+        with engine.begin() as connection:
+            for column in table.columns:
+                if column.name in existing:
+                    continue
+                column_type = column.type.compile(engine.dialect)
+                connection.execute(text(f'ALTER TABLE {table.name} ADD COLUMN {column.name} {column_type}'))
+                if column.name == 'is_income':
+                    for category_id, name in connection.execute(text('SELECT id, name FROM categories')).all():
+                        if fold(name) in ('place', 'placa'):
+                            connection.execute(text('UPDATE categories SET is_income = 1 WHERE id = :id'), {'id': category_id})
+
+
 # Database session management
 engine = None
 SessionLocal = None
@@ -259,11 +335,18 @@ def init_db():
         os.makedirs(db_dir, exist_ok=True)
     
     # Create engine
-    engine = create_engine(f'sqlite:///{db_path}', echo=config.get('app.debug', False))
+    engine = create_engine(f'sqlite:///{db_path}', echo=config.get('app.debug', False),
+                           connect_args={'timeout': 20})
+    
+    @event.listens_for(engine, 'connect')
+    def register_functions(connection, _record):
+        connection.create_function('fold', 1, fold, deterministic=True)
+    
     SessionLocal = sessionmaker(bind=engine)
     
     # Create tables
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     
     # Optionally initialize predefined categories (disabled by default)
     session = SessionLocal()

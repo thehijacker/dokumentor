@@ -1,15 +1,28 @@
-import os
-import logging
-from logging.handlers import RotatingFileHandler
-from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for
-from flask_login import LoginManager, login_user, logout_user, login_required, current_user
-from flask_cors import CORS
-from werkzeug.utils import secure_filename
-from backend.config import config
-from backend.database import init_db, get_db, User, Document, Category, Subcategory
-from backend.document_processor import DocumentProcessor
-from backend.watch_folder import WatchFolderService
 import json
+import logging
+import os
+import secrets
+import threading
+import time
+import uuid
+from collections import defaultdict, deque
+from datetime import date
+from logging.handlers import RotatingFileHandler
+
+from flask import Flask, jsonify, redirect, render_template, request, send_file, url_for
+from flask_login import LoginManager, current_user, login_required, login_user, logout_user
+from sqlalchemy import func
+
+from backend import bulk_match, reports
+from backend.ai_processor import train_missing_models
+from backend.auto_link import AutoLinkService
+from backend.config import config
+from backend.database import Category, Document, Subcategory, User, fold, get_db, init_db
+from backend.document_processor import SUPPORTED_EXTENSIONS, DocumentProcessor
+from backend.email_import import EmailImportService
+from backend.ezbookkeeping import EzBookkeepingClient, EzBookkeepingError
+from backend.watch_folder import WatchFolderService
+
 
 def slovenian_sort_key(text):
     """Generate sort key for Slovenian text (handles č, š, ž correctly)"""
@@ -31,7 +44,24 @@ def slovenian_sort_key(text):
 
 # Initialize Flask app
 app = Flask(__name__)
-app.config['SECRET_KEY'] = config.get('app.secret_key', 'change-this-secret-key')
+
+
+def get_secret_key():
+    """Configured key, or a generated one: published defaults would let anyone forge a login"""
+    key = config.get('app.secret_key') or ''
+    published = ('change-this', 'your-secret-key', 'random_32_character')
+    if key and not key.startswith(published):
+        return key
+    path = os.path.join(os.path.dirname(config.get('database.path', './data/documents.db')) or '.', 'secret_key')
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+            f.write(secrets.token_urlsafe(48))
+    with open(path) as f:
+        return f.read().strip()
+
+
+app.config['SECRET_KEY'] = get_secret_key()
 app.config['MAX_CONTENT_LENGTH'] = config.get('storage.max_file_size', 52428800)  # 50MB
 
 # Session cookie settings for HTTPS
@@ -42,9 +72,6 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'  # CSRF protection
 app.config['REMEMBER_COOKIE_SECURE'] = secure_cookies  # Flask-Login remember me cookie
 app.logger.info("Secure cookies enabled: %s", secure_cookies)
 
-# CORS
-CORS(app)
-
 # Login manager
 login_manager = LoginManager()
 login_manager.init_app(app)
@@ -53,6 +80,7 @@ login_manager.login_view = 'login'
 # Initialize processors
 document_processor = DocumentProcessor()
 watch_folder_service = WatchFolderService()
+email_import_service = EmailImportService(document_processor)
 
 # Setup logging
 log_dir = os.path.dirname(config.get('logging.file', './logs/app.log'))
@@ -69,6 +97,18 @@ formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(messag
 handler.setFormatter(formatter)
 app.logger.addHandler(handler)
 app.logger.setLevel(getattr(logging, config.get('logging.level', 'INFO')))
+logging.getLogger('backend').addHandler(handler)
+logging.getLogger('backend').setLevel(getattr(logging, config.get('logging.level', 'INFO')))
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    response.headers.setdefault('Referrer-Policy', 'same-origin')
+    if request.path.startswith('/api/'):
+        response.headers.setdefault('Cache-Control', 'no-store')
+    return response
 
 
 @login_manager.user_loader
@@ -96,6 +136,12 @@ def service_worker():
     return send_file('static/sw.js', mimetype='application/javascript')
 
 
+@app.route('/share', methods=['POST'])
+def share():
+    """The service worker normally answers this; reaching the server means it was not active yet"""
+    return redirect(url_for('index', share_failed=1), code=303)
+
+
 @app.route('/login')
 def login():
     """Login page"""
@@ -112,6 +158,23 @@ def register():
 
 # ============== API Routes ==============
 
+LOGIN_ATTEMPTS = 10
+LOGIN_WINDOW = 15 * 60
+_failed_logins = defaultdict(deque)
+_failed_logins_lock = threading.Lock()
+
+
+def _login_blocked(key):
+    with _failed_logins_lock:
+        now = time.monotonic()
+        for name in [n for n, times in _failed_logins.items() if now - times[-1] > LOGIN_WINDOW]:
+            del _failed_logins[name]
+        attempts = _failed_logins.get(key)
+        while attempts and now - attempts[0] > LOGIN_WINDOW:
+            attempts.popleft()
+        return bool(attempts) and len(attempts) >= LOGIN_ATTEMPTS
+
+
 @app.route('/api/auth/login', methods=['POST'])
 def api_login():
     """Login API"""
@@ -122,6 +185,10 @@ def api_login():
     if not username or not password:
         return jsonify({'error': 'Username and password required'}), 400
     
+    attempt_key = (request.remote_addr, str(username).lower())
+    if _login_blocked(attempt_key):
+        return jsonify({'error': 'Too many failed attempts. Try again in 15 minutes.'}), 429
+    
     db = get_db()
     try:
         user = db.query(User).filter_by(username=username).first()
@@ -130,12 +197,17 @@ def api_login():
             if not user.is_active:
                 return jsonify({'error': 'Account is disabled'}), 403
             
+            with _failed_logins_lock:
+                _failed_logins.pop(attempt_key, None)
             login_user(user)
             return jsonify({
                 'success': True,
                 'user': user.to_dict()
             })
         
+        with _failed_logins_lock:
+            _failed_logins[attempt_key].append(time.monotonic())
+        app.logger.warning('Failed login from %s', request.remote_addr)
         return jsonify({'error': 'Invalid credentials'}), 401
     finally:
         db.close()
@@ -305,6 +377,7 @@ def api_create_category():
         category = Category(
             name=data['name'],
             description=data.get('description', ''),
+            is_income=bool(data.get('is_income')),
             user_id=current_user.id
         )
         db.add(category)
@@ -334,6 +407,7 @@ def api_update_category(category_id):
         data = request.json
         category.name = data.get('name', category.name)
         category.description = data.get('description', category.description)
+        category.is_income = bool(data.get('is_income', category.is_income))
         db.commit()
         
         return jsonify(category.to_dict())
@@ -476,7 +550,9 @@ def api_documents():
     try:
         # Pagination
         page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 200)
+        year = request.args.get('year', type=int)
+        status = request.args.get('status', '')
         
         # Filters
         category_id = request.args.get('category_id', type=int)
@@ -495,21 +571,27 @@ def api_documents():
         if subcategory_id:
             query = query.filter_by(subcategory_id=subcategory_id)
         
+        effective_date = func.coalesce(Document.document_date, func.date(Document.created_at))
+        if year:
+            query = query.filter(func.substr(effective_date, 1, 4) == str(year))
+        
+        if status == 'unpaid':
+            query = query.filter(Document.paid_at.is_(None), Document.due_date.isnot(None), Document.bill_value > 0)
+        
         if search:
-            # Case-insensitive search with proper Unicode handling
-            # Search in filename, OCR text, notes, category name, and subcategory name
-            search_pattern = f"%{search}%"
+            # Ignores case and diacritics: 'sola' finds 'Šola'
+            search_pattern = f"%{fold(search)}%"
             
             # Join with category and subcategory for name searching
             query = query.outerjoin(Category, Document.category_id == Category.id)
             query = query.outerjoin(Subcategory, Document.subcategory_id == Subcategory.id)
             
             query = query.filter(
-                (Document.original_filename.ilike(search_pattern)) |
-                (Document.ocr_text.ilike(search_pattern)) |
-                (Document.notes.ilike(search_pattern)) |
-                (Category.name.ilike(search_pattern)) |
-                (Subcategory.name.ilike(search_pattern))
+                func.fold(Document.original_filename).like(search_pattern) |
+                func.fold(Document.ocr_text).like(search_pattern) |
+                func.fold(Document.notes).like(search_pattern) |
+                func.fold(Category.name).like(search_pattern) |
+                func.fold(Subcategory.name).like(search_pattern)
             )
         else:
             # If no search, still need joins for sorting by category/subcategory names
@@ -528,22 +610,24 @@ def api_documents():
             order_column = Document.bill_value
         elif sort_by == 'confidence':
             order_column = Document.ai_confidence
+        elif sort_by == 'document_date':
+            order_column = effective_date
         elif sort_by == 'uploaded':
             order_column = Document.created_at
         else:
             order_column = Document.original_filename
         
         if sort_order == 'desc':
-            query = query.order_by(order_column.desc().nullslast())
+            query = query.order_by(order_column.desc().nullslast(), Document.id.desc())
         else:
-            query = query.order_by(order_column.asc().nullslast())
+            query = query.order_by(order_column.asc().nullslast(), Document.id)
         
         # Paginate
         total = query.count()
         documents = query.offset((page - 1) * per_page).limit(per_page).all()
         
         return jsonify({
-            'documents': [doc.to_dict() for doc in documents],
+            'documents': [doc.to_dict(include_text=False) for doc in documents],
             'total': total,
             'page': page,
             'per_page': per_page,
@@ -584,84 +668,26 @@ def api_upload():
     if file.filename == '':
         return jsonify({'error': 'No file selected'}), 400
     
-    # Validate file type
-    allowed_extensions = {'.pdf', '.png', '.jpg', '.jpeg', '.tiff', '.bmp', '.docx'}
-    ext = os.path.splitext(file.filename)[1].lower()
-    
-    if ext not in allowed_extensions:
+    # Keep letters such as č, š, ž; the name is only stored, never used as a path
+    filename = os.path.basename(file.filename.replace('\\', '/')).strip()[:200]
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in SUPPORTED_EXTENSIONS:
         return jsonify({'error': f'File type {ext} not supported'}), 400
     
+    temp_dir = './uploads'
+    os.makedirs(temp_dir, exist_ok=True)
+    temp_path = os.path.join(temp_dir, f'{uuid.uuid4()}{ext}')
     try:
-        # Save temporary file
-        temp_dir = './uploads'
-        os.makedirs(temp_dir, exist_ok=True)
-        
-        filename = secure_filename(file.filename)
-        temp_path = os.path.join(temp_dir, filename)
         file.save(temp_path)
-        
-        # Calculate file hash for duplicate detection
-        import hashlib
-        with open(temp_path, 'rb') as f:
-            file_hash = hashlib.sha256(f.read()).hexdigest()
-        
-        # Check for duplicate
-        db = get_db()
-        existing_doc = db.query(Document).filter_by(
-            user_id=current_user.id,
-            file_hash=file_hash
-        ).first()
-        
-        if existing_doc:
-            os.remove(temp_path)
-            db.close()
-            return jsonify({
-                'error': 'Duplicate file detected',
-                'duplicate_of': existing_doc.id,
-                'original_filename': existing_doc.original_filename
-            }), 409
-        
-        db.close()
-        
-        # Get AI model preference from form data
-        ai_model = request.form.get('ai_model', None)
-        
-        # Get user's PDF passwords
-        pdf_passwords = []
-        if current_user.pdf_passwords:
-            try:
-                pdf_passwords = json.loads(current_user.pdf_passwords)
-            except:
-                pass
-        
-        # Process document with user's passwords
         result = document_processor.process_file(
-            temp_path, 
-            current_user.id, 
-            filename, 
-            file_hash, 
-            ai_model,
-            pdf_passwords=pdf_passwords
-        )
-        
-        # Clean up temp file
+            temp_path, current_user.id, filename, request.form.get('ai_model') or None)
+    finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
-        
-        if result['success']:
-            return jsonify({
-                'success': True,
-                'document_id': result['document_id'],
-                'category_id': result.get('category_id'),
-                'subcategory_id': result.get('subcategory_id'),
-                'confidence': result.get('confidence')
-            })
-        else:
-            return jsonify({'error': result.get('error')}), 500
     
-    except Exception as e:
-        app.logger.error(f"Upload error: {e}")
-        return jsonify({'error': str(e)}), 500
+    if result['success']:
+        return jsonify(result)
+    return jsonify({k: v for k, v in result.items() if k != 'success'}), 409 if 'duplicate_of' in result else 500
 
 
 @app.route('/api/documents/<int:document_id>/update', methods=['PUT'])
@@ -680,14 +706,37 @@ def api_update_document(document_id):
         
         data = request.json
         
+        # Validate before changing anything
+        changes = {}
+        try:
+            for field in ('document_date', 'due_date', 'paid_at'):
+                if field in data:
+                    changes[field] = date.fromisoformat(data[field]) if data[field] else None
+            if 'bill_value' in data:
+                changes['bill_value'] = None if data['bill_value'] in (None, '') else float(data['bill_value'])
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Invalid date or amount'}), 400
+        if data.get('category_id') and not db.query(Category).filter_by(
+                id=data['category_id'], user_id=current_user.id).first():
+            return jsonify({'error': 'Category not found'}), 404
+        if data.get('subcategory_id') and not db.query(Subcategory).filter_by(
+                id=data['subcategory_id'], category_id=data.get('category_id'), user_id=current_user.id).first():
+            return jsonify({'error': 'Subcategory not found'}), 404
+        
+        for field, value in changes.items():
+            if getattr(document, field) != value:
+                setattr(document, field, value)
+                document.mark_manual(field)
+        
         # Update allowed fields
+        learn = False
         if 'category_id' in data:
             old_category = document.category_id
             old_subcategory = document.subcategory_id
             was_manually_categorized = document.manually_categorized
             
             document.category_id = data['category_id']
-            document.subcategory_id = data.get('subcategory_id')
+            document.subcategory_id = int(data['subcategory_id']) if data.get('subcategory_id') else None
             document.manually_categorized = True
             
             # Trigger learning if:
@@ -695,23 +744,12 @@ def api_update_document(document_id):
             # 2. Subcategory changed, OR
             # 3. First time manually categorizing (learning from AI's initial prediction)
             if (old_category != data['category_id'] or 
-                old_subcategory != data.get('subcategory_id') or
+                old_subcategory != document.subcategory_id or
                 not was_manually_categorized):
-                # Get user-specific AI processor and learn from correction
-                ai_processor = document_processor._get_ai_processor(current_user.id)
-                ai_processor.learn_from_correction(
-                    document_id,
-                    data['category_id'],
-                    data.get('subcategory_id'),
-                    document.ocr_text,
-                    current_user.id
-                )
+                learn = True
         
         if 'notes' in data:
             document.notes = data['notes']
-        
-        if 'bill_value' in data:
-            document.bill_value = data['bill_value']
         
         if 'original_filename' in data:
             # Preserve or restore file extension when user edits filename
@@ -738,6 +776,10 @@ def api_update_document(document_id):
         
         db.commit()
         
+        if learn:
+            document_processor._get_ai_processor(current_user.id).learn_from_correction(
+                document_id, document.category_id, document.subcategory_id, document.ocr_text, current_user.id)
+        
         return jsonify({
             'success': True,
             'document': document.to_dict()
@@ -761,7 +803,7 @@ def api_reprocess_document(document_id):
             return jsonify({'error': 'Document not found'}), 404
         
         # Get AI model from request body
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         ai_model = data.get('ai_model', None)
         
         result = document_processor.reprocess_document(document_id, ai_model)
@@ -976,6 +1018,76 @@ def api_stats():
         db.close()
 
 
+@app.route('/api/reports/dashboard')
+@login_required
+def api_dashboard():
+    """Spending for one year, bills to pay and monthly bills that have not arrived"""
+    db = get_db()
+    try:
+        spending = reports.spending(db, current_user.id, request.args.get('year', type=int))
+        return jsonify({
+            'spending': spending,
+            'unpaid': [d.to_dict(include_text=False) for d in reports.unpaid_bills(db, current_user.id)],
+            'missing': reports.missing_bills(db, current_user.id)
+        })
+    finally:
+        db.close()
+
+
+@app.route('/api/reports/bookkeeping-preview')
+@login_required
+def api_bookkeeping_preview():
+    """Which ezBookkeeping expense belongs to each unlinked document; changes nothing"""
+    if not EzBookkeepingClient.enabled_for(current_user.id):
+        return jsonify({'error': 'ezBookkeeping is not configured'}), 404
+    
+    db = get_db()
+    try:
+        return jsonify(bulk_match.preview_for(db, current_user.id, EzBookkeepingClient()))
+    except EzBookkeepingError as e:
+        return jsonify({'error': str(e)}), 502
+    finally:
+        db.close()
+
+
+@app.route('/api/documents/<int:document_id>/bookkeeping', methods=['GET', 'POST'])
+@login_required
+def api_bookkeeping(document_id):
+    """GET lists matching transactions; POST links one, or creates it when no id is given"""
+    if not EzBookkeepingClient.enabled_for(current_user.id):
+        return jsonify({'error': 'ezBookkeeping is not configured'}), 404
+    
+    db = get_db()
+    try:
+        document = db.query(Document).filter_by(id=document_id, user_id=current_user.id).first()
+        if not document:
+            return jsonify({'error': 'Document not found'}), 404
+        
+        client = EzBookkeepingClient()
+        if request.method == 'GET':
+            return jsonify({'matches': client.matches(document), 'can_create': bool(client.account) and not document.is_income})
+        
+        if document.ezbookkeeping_id:
+            return jsonify({'error': 'Already linked to ezBookkeeping'}), 409
+        chosen = (request.get_json(silent=True) or {}).get('transaction_id')
+        transaction = client.get(chosen, document) if chosen else client.create(document)
+        # Save the link first: if attaching fails, a retry must not create a second transaction
+        document.link_expense(transaction['id'], date.fromisoformat(transaction['date']))
+        db.commit()
+        attached = True
+        try:
+            passwords = DocumentProcessor._user_passwords(current_user.id) + config.get('pdf.decrypt_passwords', [])
+            client.attach(transaction, document, passwords)
+        except Exception as e:  # the link is saved; an unreadable file must not hide that
+            app.logger.error('ezBookkeeping attachment failed: %s', e)
+            attached = False
+        return jsonify({'success': True, 'attached': attached, 'document': document.to_dict()})
+    except (EzBookkeepingError, ValueError) as e:
+        return jsonify({'error': str(e)}), 502
+    finally:
+        db.close()
+
+
 @app.route('/health')
 def health():
     """Health check endpoint"""
@@ -987,7 +1099,8 @@ def api_config():
     """Get public configuration"""
     return jsonify({
         'registration_enabled': config.get('auth.enable_registration', True),
-        'app_name': config.get('app.name', 'Dokumentor')
+        'app_name': config.get('app.name', 'Dokumentor'),
+        'bookkeeping_enabled': current_user.is_authenticated and EzBookkeepingClient.enabled_for(current_user.id)
     })
 
 
@@ -1013,8 +1126,12 @@ if __name__ == '__main__':
     # Start watch folder service
     try:
         watch_folder_service.start(document_processor)
+        email_import_service.start()
+        AutoLinkService().start()
     except Exception as e:
-        app.logger.error(f"Failed to start watch folder service: {e}")
+        app.logger.error(f"Failed to start background imports: {e}")
+    
+    threading.Thread(target=train_missing_models, daemon=True).start()
     
     # Run application
     host = config.get('server.host', '0.0.0.0')
@@ -1024,6 +1141,11 @@ if __name__ == '__main__':
     app.logger.info(f"Starting Dokumentor on {host}:{port}")
     
     try:
-        app.run(host=host, port=port, debug=debug)
+        if debug:
+            app.run(host=host, port=port, debug=True, use_reloader=False)
+        else:
+            from waitress import serve
+            serve(app, host=host, port=port, threads=8, ident=None)
     finally:
+        email_import_service.stop()
         watch_folder_service.stop()

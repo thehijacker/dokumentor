@@ -405,3 +405,23 @@ body {
         max-width: 400px;
     }
 }
+
+/* Bills and spending */
+.bill-list { max-height: 320px; overflow-y: auto; }
+.spending-total { font-size: 2rem; font-weight: 600; }
+.spending-chart { position: relative; }
+.spending-chart text { font-size: 12px; fill: #666; font-variant-numeric: tabular-nums; }
+.spending-month { outline: none; }
+.spending-month:hover > rect, .spending-month:focus > rect { fill: rgba(0, 0, 0, 0.04); }
+.spending-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-bottom: 0.5rem; font-size: 0.875rem; }
+.spending-legend i, .spending-tooltip i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.spending-tooltip { position: absolute; top: 40px; z-index: 5; min-width: 200px; padding: 8px 12px; background: #fff; border: 1px solid #ddd; border-radius: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); font-size: 0.8125rem; pointer-events: none; }
+.spending-tooltip div { display: flex; align-items: center; }
+.spending-tooltip b { margin-left: auto; padding-left: 16px; font-variant-numeric: tabular-nums; }
+.spending-tooltip .sum { border-top: 1px solid #eee; margin-top: 4px; padding-top: 4px; }
+@media (max-width: 575.98px) { .bill-name { flex-basis: 100%; } }
+
+/* ezBookkeeping preview */
+.match-table { max-height: 480px; overflow-y: auto; margin-top: 0.5rem; }
+#match-body summary { cursor: pointer; }
+#match-body td:last-child { white-space: normal !important; }
